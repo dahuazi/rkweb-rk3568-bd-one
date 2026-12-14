@@ -5,7 +5,6 @@
  */
 
 #include <common.h>
-#include <boot_rkimg.h>
 #include <asm/io.h>
 #include <asm/gpio.h>
 #include <dm/of_access.h>
