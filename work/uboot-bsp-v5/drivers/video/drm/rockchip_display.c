@@ -2026,7 +2026,10 @@ static int rockchip_display_fixup_dts(void *blob)
 {
 	ofnode route_node, route_subnode, conn_ep, conn_port;
 	const struct device_node *route_sub_devnode;
-	const struct device_node *ep_node, *conn_ep_dev_node;
+	/* of_find_node_by_phandle() hands back a non-const node and
+	 * np_to_ofnode() wants one, so ep_node cannot be const here. */
+	struct device_node *ep_node;
+	const struct device_node *conn_ep_dev_node;
 	u32 phandle;
 	int conn_ep_offset;
 	const char *route_sub_path, *path;
