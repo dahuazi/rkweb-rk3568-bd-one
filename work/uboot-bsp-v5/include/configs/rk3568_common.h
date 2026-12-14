@@ -12,6 +12,9 @@
 
 #define CFG_IRAM_BASE			0xfdcc0000
 
+/* rockusb: RK3568/RK3566 share the BootROM's 0x350a PID */
+#define CONFIG_ROCKUSB_G_DNL_PID	0x350a
+
 #define CFG_SYS_SDRAM_BASE		0
 #define SDRAM_MAX_SIZE			0xf0000000
 
