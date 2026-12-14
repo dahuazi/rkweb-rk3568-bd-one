@@ -25,11 +25,9 @@ on:
       - 'deps.lock'
       - 'board/**'
       - 'ui/**'
-      - 'tools/pack_page.py'
-      - 'work/uboot-bsp-v5/board/rockchip/rkdev/**'
-      - 'work/uboot-bsp-v5/include/configs/rkdev.h'
-      - 'work/uboot-bsp-v5/arch/arm/mach-rockchip/rk*/Kconfig'
-      - 'work/uboot-bsp-v5/configs/rkdev*.config'
+      - 'tools/**'
+      - 'scripts/**'
+      - 'work/**'
 
 permissions:
   contents: read
