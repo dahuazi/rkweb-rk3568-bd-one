@@ -104,6 +104,9 @@ CONFIG_SPL_RAM=y
 CONFIG_BAUDRATE=1500000
 CONFIG_DEBUG_UART_SHIFT=2
 CONFIG_SYS_NS16550_MEM32=y
+# sysreset-uclass.o is what provides reset_cpu()/sysreset_walk(), which the
+# PSCI driver and rkweb's reboot path call; the driver alone is not enough
+CONFIG_SYSRESET=y
 CONFIG_SYSRESET_PSCI=y
 CONFIG_USB=y
 # CONFIG_SPL_DM_USB is not set
@@ -143,6 +146,12 @@ CONFIG_PROT_DHCP_LWIP=y
 CONFIG_LWIP_TCP_WND=65536
 CONFIG_CMD_PING=y
 CONFIG_ANDROID_BOOT_IMAGE=y
+# ANDROID_AB defaults to y and rkweb keeps Android disks bootable, so the
+# avb/ab code it calls has to be built too: libavb + libavb_ab + the
+# bootloader-side AVB ops (AVB_VERIFY also gates is_gbl_bootflow()).
+CONFIG_LIBAVB=y
+CONFIG_LIBAVB_AB=y
+CONFIG_AVB_VERIFY=y
 CONFIG_DEVICE_TREE_INCLUDES="rk3568-bd-one-over.dtsi"
 CONFIG_PCI=y
 CONFIG_CMD_PCI=y
