@@ -212,7 +212,7 @@ struct dw_hdmi {
 	bool output_bus_format_rgb;
 
 	struct gpio_desc hpd_gpiod;
-	struct phy phy;
+	struct phy gphy;	/* generic PHY, see inno dw-hdmi init */
 };
 
 static void dw_hdmi_writel(struct dw_hdmi *hdmi, u8 val, int offset)
@@ -2381,8 +2381,8 @@ int rockchip_dw_hdmi_init(struct rockchip_connector *conn, struct display_state 
 	hdmi->regs = dev_read_addr_ptr(conn->dev);
 	hdmi->io_width = ofnode_read_s32_default(hdmi_node, "reg-io-width", -1);
 
-	generic_phy_get_by_name(conn->dev, "hdmi", &hdmi->phy);
-	generic_phy_init(&hdmi->phy);
+	generic_phy_get_by_name(conn->dev, "hdmi", &hdmi->gphy);
+	generic_phy_init(&hdmi->gphy);
 	if (ofnode_read_bool(hdmi_node, "scramble-low-rates"))
 		hdmi->scramble_low_rates = true;
 
@@ -2730,12 +2730,12 @@ int inno_dw_hdmi_phy_init(struct rockchip_connector *conn, struct dw_hdmi *hdmi,
 		bus_width = color_depth;
 	else
 		bus_width = 8;
-	generic_phy_set_bus_width(&hdmi->phy, bus_width);
-	generic_phy_set_speed(&hdmi->phy,
+	generic_phy_set_bus_width(&hdmi->gphy, bus_width);
+	generic_phy_set_speed(&hdmi->gphy,
 			      conn_state->mode.crtc_clock * 1000);
 	if (hdmi->edid_data.display_info.hdmi.scdc.supported)
 		rockchip_dw_hdmi_scdc_set_tmds_rate(hdmi);
-	generic_phy_power_on(&hdmi->phy);
+	generic_phy_power_on(&hdmi->gphy);
 
 	return 0;
 }
@@ -2766,7 +2766,7 @@ void inno_dw_hdmi_mode_valid(struct rockchip_connector *conn, struct dw_hdmi *hd
 {
 	struct hdmi_edid_data *edid_data = &hdmi->edid_data;
 	unsigned long rate;
-	int i, ret;
+	int i;
 	struct drm_display_mode *mode_buf = edid_data->mode_buf;
 
 	for (i = 0; i < edid_data->modes; i++) {
