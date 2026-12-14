@@ -1,0 +1,131 @@
+name: build
+
+# 云端编译 rkweb 镜像。
+#
+#   push 到 master（只动到板级/构建/固件相关文件时）-> 编 rk3568/bd-one
+#   Actions 页面手动 Run workflow                   -> 可选任意板子，或 all 全编
+#
+# 产物在本次 run 的 Artifacts 里（out/*.img，保留 14 天），
+# 网站的工具链和宿主编译依赖都在这里一次性装好。
+
+on:
+  workflow_dispatch:
+    inputs:
+      board:
+        description: '板子（./build.sh 认的写法），写 all 编全部'
+        required: true
+        default: 'rk3568/bd-one'
+        type: string
+  push:
+    branches:
+      - master
+    paths:
+      - '.github/workflows/build.yml'
+      - 'build.sh'
+      - 'deps.lock'
+      - 'board/**'
+      - 'ui/**'
+      - 'tools/pack_page.py'
+      - 'work/uboot-bsp-v5/board/rockchip/rkdev/**'
+      - 'work/uboot-bsp-v5/include/configs/rkdev.h'
+      - 'work/uboot-bsp-v5/arch/arm/mach-rockchip/rk*/Kconfig'
+      - 'work/uboot-bsp-v5/configs/rkdev*.config'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          IN: ${{ inputs.board }}
+        run: |
+          set -euo pipefail
+          # push 触发没有 inputs，落到默认板子；手动写 all 才全编
+          pick="${IN:-rk3568/bd-one}"
+          if [ "$pick" = "all" ]; then
+            list='["rk3568/bd-one","rk3576/demo","rk3588/dc-a588","rk3588/telpo-v15b","rk3588/x0","rk3588/x10"]'
+            printf 'matrix={"board":%s}\n' "$list" >> "$GITHUB_OUTPUT"
+          else
+            printf 'matrix={"board":["%s"]}\n' "$pick" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 装宿主编译依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential bison flex libssl-dev libgnutls28-dev uuid-dev \
+            swig python3-dev python3-setuptools python3-pyelftools bc
+
+      - name: 取交叉工具链缓存
+        id: tc
+        uses: actions/cache@v4
+        with:
+          path: work/prebuilts/gcc
+          key: rkweb-gcc-${{ runner.os }}-${{ hashFiles('deps.lock') }}
+
+      - name: 准备工具链
+        run: ./tools/get-toolchain.sh --quiet
+
+      - name: 编译 ${{ matrix.board }}
+        env:
+          BOARD: ${{ matrix.board }}
+        run: |
+          set -euo pipefail
+          echo "SLUG=$(printf '%s' "$BOARD" | tr '/' '-')" >> "$GITHUB_ENV"
+          ./build.sh "$BOARD" --tag ci
+
+      - name: 校验整包必是 16MiB
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          imgs=(out/*-rkweb-16m*.img)
+          [ ${#imgs[@]} -gt 0 ] || { echo "::error::没有 16MiB 整包产物"; exit 1; }
+          for f in "${imgs[@]}"; do
+            sz=$(stat -c%s "$f")
+            echo "$f = $sz bytes"
+            [ "$sz" -eq 16777216 ] || { echo "::error::$f 不是 16MiB（$sz）"; exit 1; }
+          done
+
+      - name: 写摘要
+        run: |
+          set -euo pipefail
+          {
+            echo "### ${{ matrix.board }}"
+            echo
+            echo '| 文件 | 大小 (B) | sha256 |'
+            echo '|---|---:|---|'
+            for f in out/*.img; do
+              printf '| `%s` | %s | `%s` |\n' \
+                "$(basename "$f")" "$(stat -c%s "$f")" \
+                "$(sha256sum "$f" | cut -d' ' -f1)"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: rkweb-${{ env.SLUG }}
+          path: out/*.img
+          if-no-files-found: error
+          retention-days: 14

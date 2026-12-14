@@ -6,3 +6,4 @@
 *.tar.xz
 *.dtb
 *.dtbo
+.workbuddy/
