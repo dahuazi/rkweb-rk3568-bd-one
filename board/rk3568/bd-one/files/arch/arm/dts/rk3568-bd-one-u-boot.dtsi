@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * BenDian One (RK3568) —— U-Boot glue。
+ *
+ * 这个文件由构建系统按 dts 名字自动追加在 rk3568-bd-one.dts 之后
+ * （scripts/Makefile.lib 的 dtsi_include_list），它负责把 rk356x-u-boot.dtsi
+ * 拉进来，也就是 eMMC/TF 的 bootph 标记和 SPL 启动顺序的来源。
+ */
+
+#include "rk3568-u-boot.dtsi"
+
+/ {
+	chosen {
+		/* 板上从 eMMC 起；TF 卡没焊就跳过，省一次探测 */
+		u-boot,spl-boot-order = "same-as-spl", &sdhci;
+	};
+};

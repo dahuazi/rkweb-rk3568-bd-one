@@ -27,6 +27,21 @@
 
 DECLARE_GLOBAL_DATA_PTR;
 
+/*
+ * PCIe 控制器节点的 compatible。
+ *
+ * DM 扫描阶段不会把 pcie 节点 bind 进 UCLASS_PCI（节点 enabled、驱动也链进来了，
+ * 但 uclass 是空表），下面要自己 ofnode_by_compatible() 找出来再 lists_bind_fdt，
+ * 所以这个字符串必须和各 SoC 的 dtsi 对齐：
+ *   rk3568: pcie@fe260000 / pcie@fe270000 / pcie@fe280000 都是 "rockchip,rk3568-pcie"
+ *   rk3588: "rockchip,rk3588-pcie"（同时兼容 rk3568-pcie）
+ */
+#if defined(CONFIG_ROCKCHIP_RK3568)
+#define RKWEB_PCIE_COMPAT	"rockchip,rk3568-pcie"
+#else
+#define RKWEB_PCIE_COMPAT	"rockchip,rk3588-pcie"
+#endif
+
 struct rkweb_iface {
 	enum uclass_id cls;
 	const char *name;
@@ -189,10 +204,10 @@ void rkweb_target_scan(const char *only)
 			uclass_probe_all(UCLASS_REGULATOR);
 
 			for (node = ofnode_by_compatible(ofnode_null(),
-							 "rockchip,rk3588-pcie");
+							 RKWEB_PCIE_COMPAT);
 			     ofnode_valid(node);
 			     node = ofnode_by_compatible(node,
-							 "rockchip,rk3588-pcie")) {
+							 RKWEB_PCIE_COMPAT)) {
 				int br;
 
 				if (!ofnode_is_enabled(node)) {
@@ -419,7 +434,7 @@ static const char *rkweb_board_name(void)
 
 	s = ofnode_read_string(ofnode_path("/"), "model");
 	if (!s || !*s)
-		return "DC A588";
+		return "rkweb";
 
 	/*
 	 * 原厂 model 常是 "Rockchip RK3588 TOYBRICK LP4 X10 Board" 这种长串，
@@ -437,18 +452,26 @@ static const char *rkweb_board_name(void)
 }
 
 /*
- * RK3588 的 gd->ram_size 只统计低位可用窗口（0x0–0xF0000000），高位 bank
+ * gd->ram_size（rk3588）只统计低位可用窗口（0x0–0xF0000000），高位 bank
  * 不在里面，8 GB 板会显示成 3.8 GB。
  *
  * 不能在这里调 uclass_first_device(UCLASS_RAM) 去拿 ram_info：那会临时 probe
- * dmc_rk3588，而它依赖的 PMUGRF syscon 在这个时点拿不到，
- * priv->pmugrf 为 NULL，rockchip_sdram_size() 直接空指针崩掉。
- * 这里改成直接读 PMU1GRF（syscon@fd58a000）的 os_reg[2]/os_reg[4]，
- * 和驱动 probe 时算的是一回事：两个通道相加就是整机容量。
+ * DMC 驱动，而它依赖的 PMUGRF syscon 在这个时点拿不到，priv->pmugrf 为 NULL，
+ * rockchip_sdram_size() 直接空指针崩掉。这里改成直接读 PMUGRF 里的
+ * os_reg（DDR init 时写进去的容量/位宽描述），和驱动 probe 时算的是一回事。
+ *
+ *   rk3588: syscon@fd58a000（PMU1GRF），os_reg[2] / os_reg[4] 各一路通道，相加
+ *   rk3568: syscon@fdc20000（PMUGRF），os_reg[2] 一个寄存器里带 ch_num，
+ *           一次 rockchip_sdram_size() 就是整机容量
  */
-#define RK3588_PMU1GRF_BASE	0xfd58a000UL
-#define RK3588_OS_REG2_OFF	0x208	/* os_reg[2] */
-#define RK3588_OS_REG4_OFF	0x210	/* os_reg[4] */
+#if defined(CONFIG_ROCKCHIP_RK3568)
+#define RKWEB_PMUGRF_BASE	0xfdc20000UL
+#define RKWEB_OS_REG2_OFF	0x208	/* pmu_os_reg2 */
+#else
+#define RKWEB_PMUGRF_BASE	0xfd58a000UL
+#define RKWEB_OS_REG2_OFF	0x208	/* os_reg[2] */
+#define RKWEB_OS_REG4_OFF	0x210	/* os_reg[4] */
+#endif
 
 unsigned long rkweb_ram_mb(void)
 {
@@ -459,12 +482,19 @@ unsigned long rkweb_ram_mb(void)
 	if (env && *env)
 		return simple_strtoul(env, NULL, 10);
 
-	sz = rockchip_sdram_size(RK3588_PMU1GRF_BASE + RK3588_OS_REG2_OFF) +
-	     rockchip_sdram_size(RK3588_PMU1GRF_BASE + RK3588_OS_REG4_OFF);
+#if defined(CONFIG_ROCKCHIP_RK3568)
+	sz = rockchip_sdram_size(RKWEB_PMUGRF_BASE + RKWEB_OS_REG2_OFF);
+
+	debug("rkweb: dram reg2=%08x size=%zu\n",
+	      readl((void *)(RKWEB_PMUGRF_BASE + RKWEB_OS_REG2_OFF)), sz);
+#else
+	sz = rockchip_sdram_size(RKWEB_PMUGRF_BASE + RKWEB_OS_REG2_OFF) +
+	     rockchip_sdram_size(RKWEB_PMUGRF_BASE + RKWEB_OS_REG4_OFF);
 
 	debug("rkweb: dram reg2=%08x reg4=%08x size=%zu\n",
-	      readl((void *)(RK3588_PMU1GRF_BASE + RK3588_OS_REG2_OFF)),
-	      readl((void *)(RK3588_PMU1GRF_BASE + RK3588_OS_REG4_OFF)), sz);
+	      readl((void *)(RKWEB_PMUGRF_BASE + RKWEB_OS_REG2_OFF)),
+	      readl((void *)(RKWEB_PMUGRF_BASE + RKWEB_OS_REG4_OFF)), sz);
+#endif
 
 	if (!sz) {
 		for (i = 0; i < CONFIG_NR_DRAM_BANKS; i++)

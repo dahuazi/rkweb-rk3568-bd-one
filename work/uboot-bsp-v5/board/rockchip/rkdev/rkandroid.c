@@ -2437,7 +2437,8 @@ int rkand_boot_linux(void)
 	if (!kfile || !*kfile)
 		kfile = "vmlinuz";
 	if (!dfile || !*dfile)
-		dfile = "rockchip/rk3588s-rock-5c.dtb";
+		/* 没有 fnEnv.txt 时用本板 defconfig 里的 dtb 名，不再是固定的那张 */
+		dfile = CONFIG_DEFAULT_FDT_FILE;
 
 	/* 内核 */
 	snprintf(cmd, sizeof(cmd), "load mmc 0:%d 0x%lx %s%s", pnum, kaddr,

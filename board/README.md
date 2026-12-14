@@ -12,6 +12,9 @@ board/
     telpo-v15b/
     x0/
     x10/
+  rk3568/
+    bd-one/             BenDian One：rkweb 的第二个 SoC（无 PMIC、2×SATA、PCIe NVMe）
+      kernel-dts/       顺带维护的主线内核 dts（Armbian / fnOS / iStoreOS / OpenWrt 直接用）
   rk3576/
     demo/               示范板：新 SoC 的起点，可直接编译
 ```

@@ -9,6 +9,17 @@ config TARGET_EVB_RK3568
 	help
 	  RK3568 EVB is a evaluation board for Rockchp RK3568.
 
+config TARGET_RKDEV_RK3568
+	bool "BenDian One with U-Boot web flasher"
+	select BOARD_LATE_INIT
+	help
+	  BenDian One (barend/BD-One) RK3568 NAS board running the built-in
+	  HTTP flasher (board/rockchip/rkdev, "rkweb").
+
+	  The same board directory also serves the RK3588 DC-A588
+	  (TARGET_RKDEV); the code is shared and only picks the SoC bits
+	  (PCIe compatible, PMUGRF base) by CONFIG_ROCKCHIP_RK3568.
+
 config TARGET_ANBERNIC_RGXX3_RK3566
 	bool "Anbernic RGXX3"
 	help
@@ -78,6 +89,7 @@ config TEXT_BASE
 	default 0x00a00000
 
 source "board/rockchip/evb_rk3568/Kconfig"
+source "board/rockchip/rkdev/Kconfig"
 source "board/anbernic/rgxx3_rk3566/Kconfig"
 source "board/hardkernel/odroid_m1/Kconfig"
 source "board/hardkernel/odroid_m1s/Kconfig"

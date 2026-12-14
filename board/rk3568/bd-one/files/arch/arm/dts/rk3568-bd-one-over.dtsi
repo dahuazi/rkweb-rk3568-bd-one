@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * BenDian One (RK3568) —— rkweb 用的 U-Boot 外设覆盖。
+ *
+ * 由 CONFIG_DEVICE_TREE_INCLUDES 追加在最后（rk3568-u-boot.dtsi 之后），
+ * 所以这里可以按 label 扩展 rk3568.dtsi 的节点。
+ *
+ * 只打开 U-Boot 真正要用的东西：
+ *   eMMC      刷机目标 + self
+ *   gmac1     单口千兆（RTL8211F），网页/DHCP 走它
+ *   USB host  U 盘
+ *   PCIe/SATA NVMe 与 2 路 SATA 盘
+ *   HDMI      大屏状态提示
+ * 核压（pwm4/pwm5 / i2c0 buck）不在这里开，Linux 自己管。
+ */
+
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/phy/phy.h>
+#include <dt-bindings/soc/rockchip,vop2.h>
+
+/ {
+	aliases {
+		ethernet0 = &gmac1;	/* 有 PHY 的那个口，U-Boot 用它拿地址 */
+		hdmi0 = &hdmi;
+	};
+
+	/*
+	 * 板上唯一的按键：RES（ADC 键，SARADC 通道 0，按下把通道拉到地）。
+	 *
+	 * 按键码取 KEY_VOLUMEUP(115) 而不是 Linux 侧原厂的 KEY_VENDOR ——
+	 * 这是主线 U-Boot 认的那一个：
+	 *   arch/arm/mach-rockchip/download.c: download_key_pressed()
+	 *       -> button_is_on(KEY_VOLUMEUP)
+	 * 所以上电按住 RES，board_late_init() 里 rockusb_download() 会先命中，
+	 * 直接进 Loader（rockusb）刷机模式；就算那一步因为 VBUS 检测不过而放弃，
+	 * rkdev 的等键窗口里也是查同一个码（RKDEV_LOADER_KEY），还能再兜一次。
+	 *
+	 * 阈值抄原厂 Linux dts：press 17500 / keyup 1800000（uV），
+	 * button-adc.c 会以 press 为中心开 ±75mV 的窗口。
+	 */
+	adc-keys {
+		compatible = "adc-keys";
+		io-channels = <&saradc 0>;
+		io-channel-names = "buttons";
+		keyup-threshold-microvolt = <1800000>;
+		status = "okay";
+
+		button-res {
+			label = "reset";
+			linux,code = <KEY_VOLUMEUP>;
+			press-threshold-microvolt = <17500>;
+		};
+	};
+
+	hdmi-con {
+		compatible = "hdmi-connector";
+		type = "a";
+
+		port {
+			hdmi_con_in: endpoint {
+				remote-endpoint = <&hdmi_out_con>;
+			};
+		};
+	};
+
+	/* rkweb: 内置 HTTP 刷机页 */
+	rkdev-web {
+		bootph-all;
+		compatible = "rkdev,web";
+		self = "mmc0";
+		targets = "mmc0", "usb0", "scsi0", "nvme0";
+		port = <80>;
+		window = <0x100000>;
+		/*
+		 * 16MiB 布局：0x8000 起是 idblock（DDR bin + SPL + env），
+		 * 0x800000 起是 FIT。这三段保护住，刷整包时不会把自己刷掉；
+		 * 真要覆盖 U-Boot 就在网页上打开 allow-full-write。
+		 */
+		protect = <0x00008000 0x00ff8000>,
+			  <0x01000000 0x00020000>,
+			  <0x01020000 0x00020000>;
+		allow-full-write;
+	};
+};
+
+/* ---------------- eMMC ---------------- */
+&sdhci {
+	bus-width = <8>;
+	max-frequency = <200000000>;
+	non-removable;
+	mmc-hs200-1_8v;
+	vmmc-supply = <&vcc_3v3>;
+	vqmmc-supply = <&vcc_1v8>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&emmc_bus8 &emmc_clk &emmc_cmd>;
+	status = "okay";
+};
+
+/* ---------------- 以太网 ---------------- */
+/*
+ * gmac1 -> RTL8211F（mdio1 地址 0），RGMII，m0 引脚组。
+ * 这块口是 U-Boot 的 eth0，DHCP 和网页都走它。
+ *
+ * gmac0 接的是 RTL8367S 交换机的 CPU 口（fixed-link 1000M）。U-Boot 没有
+ * DSA，开出来也到不了那 4 个 LAN 口，所以这里不碰 gmac0，保持 disabled，
+ * 也不给它挂 ethernet1 别名 —— 否则 eth_initialize() 会去探测一个注定
+ * 起不来的网口，白耽误时间还刷一串错误。
+ */
+&gmac1 {
+	clock_in_out = "output";
+	phy-mode = "rgmii";
+	assigned-clocks = <&cru SCLK_GMAC1_RX_TX>, <&cru SCLK_GMAC1>;
+	assigned-clock-parents = <&cru SCLK_GMAC1_RGMII_SPEED>, <&cru CLK_MAC1_2TOP>;
+	assigned-clock-rates = <0>, <125000000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&gmac1m0_miim &gmac1m0_tx_bus2 &gmac1m0_rx_bus2
+		     &gmac1m0_rgmii_clk &gmac1m0_rgmii_bus>;
+	tx_delay = <0x4f>;
+	rx_delay = <0x10>;
+	phy-handle = <&rgmii_phy1>;
+	status = "okay";
+};
+
+&mdio1 {
+	rgmii_phy1: ethernet-phy@0 {
+		compatible = "ethernet-phy-id001c.c916", "ethernet-phy-ieee802.3-c22";
+		reg = <0>;
+		reset-gpios = <&gpio1 RK_PB1 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <20000>;
+		reset-deassert-us = <100000>;
+		realtek,led-data = <0x17b>;
+	};
+};
+
+/* ---------------- PCIe / NVMe ---------------- */
+/* PCIe 3.0 x2（M.2 M-Key） */
+&pcie30phy {
+	status = "okay";
+};
+
+&pcie3x2 {
+	reset-gpios = <&gpio0 RK_PC6 GPIO_ACTIVE_HIGH>;
+	vpcie3v3-supply = <&vcc3v3_pcie>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie30_reset_pin>;
+	rockchip,perst-inactive-ms = <500>;
+	status = "okay";
+};
+
+/* PCIe 2.0 x1 */
+&pcie2x1 {
+	reset-gpios = <&gpio3 RK_PC1 GPIO_ACTIVE_HIGH>;
+	vpcie3v3-supply = <&vcc3v3_sys>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie20_reset_pin>;
+	status = "okay";
+};
+
+/* ---------------- SATA（2 路，走 combphy0/1） ---------------- */
+&combphy0 {
+	status = "okay";
+};
+
+&combphy1 {
+	status = "okay";
+};
+
+&sata0 {
+	ahci-supply = <&vcc3v3_sys>;
+	phy-supply = <&vcc3v3_sys>;
+	target-supply = <&vcc3v3_sys>;
+	phys = <&combphy0 PHY_TYPE_SATA>;
+	phy-names = "sata-phy";
+	status = "okay";
+};
+
+&sata1 {
+	ahci-supply = <&vcc3v3_sys>;
+	phy-supply = <&vcc3v3_sys>;
+	target-supply = <&vcc3v3_sys>;
+	phys = <&combphy1 PHY_TYPE_SATA>;
+	phy-names = "sata-phy";
+	status = "okay";
+};
+
+/* ---------------- USB ---------------- */
+/*
+ * 这块板只有一路 USB3 OTG（usb_host0_xhci，0xfcc00000）接 A 口，
+ * 板上实际只走 USB2 高速（kernel dts 也是这么写的），所以这里不带
+ * combphy0 —— combphy0 留给 sata0，两个不能同时用。
+ */
+&usb2phy0 {
+	status = "okay";
+};
+
+&usb2phy0_otg {
+	phy-supply = <&vcc5v0_usb>;
+	status = "okay";
+};
+
+&usb_host0_xhci {
+	dr_mode = "host";
+	phys = <&usb2phy0_otg>;
+	phy-names = "usb2-phy";
+	maximum-speed = "high-speed";
+	snps,dis_u2_susphy_quirk;
+	status = "okay";
+};
+
+&usb_host0_ehci {
+	status = "disabled";
+};
+
+&usb_host0_ohci {
+	status = "disabled";
+};
+
+&usb2phy1 {
+	status = "disabled";
+};
+
+/* ---------------- 显示 ---------------- */
+&saradc {
+	vref-supply = <&vcca_1v8>;
+	status = "okay";
+};
+
+&uart2 {
+	status = "okay";
+};
+
+&hdmi {
+	avdd-0v9-supply = <&vdda_0v9>;
+	avdd-1v8-supply = <&vcca_1v8>;
+	status = "okay";
+};
+
+&vp0 {
+	vp0_out_hdmi: endpoint@ROCKCHIP_VOP2_EP_HDMI0 {
+		reg = <ROCKCHIP_VOP2_EP_HDMI0>;
+		remote-endpoint = <&hdmi_in_vp0>;
+	};
+};
+
+&hdmi_in {
+	hdmi_in_vp0: endpoint {
+		remote-endpoint = <&vp0_out_hdmi>;
+	};
+};
+
+&hdmi_out {
+	hdmi_out_con: endpoint {
+		remote-endpoint = <&hdmi_con_in>;
+	};
+};
+
+&vop {
+	status = "okay";
+};
+
+&vop_mmu {
+	status = "okay";
+};
+
+/*
+ * BSP 的 rockchip display 驱动只认 /display-subsystem/route 下带 connect
+ * 的子节点：顺着 phandle 找 crtc 和 connector，找不到就整条显示不初始化。
+ * force-output + force_timing 让它不依赖 HPD/EDID，插不插屏都能出图。
+ */
+&display_subsystem {
+	status = "okay";
+
+	route {
+		route_hdmi: route-hdmi {
+			status = "okay";
+			connect = <&vp0_out_hdmi>;
+			logo,mode = "fullscreen";
+			charge_logo,mode = "fullscreen";
+			force-output;
+
+			force_timing {
+				clock-frequency = <148500000>;
+				hactive = <1920>;
+				hfront-porch = <88>;
+				hback-porch = <148>;
+				hsync-len = <44>;
+				vactive = <1080>;
+				vfront-porch = <4>;
+				vback-porch = <36>;
+				vsync-len = <5>;
+				hsync-active = <0>;
+				vsync-active = <1>;
+				de-active = <1>;
+				pixelclk-active = <0>;
+			};
+		};
+	};
+};
+
+/* ---------------- pinctrl ---------------- */
+/* usb_pwr_en / ssd_pwr_en 定义在主 dts 里（跟着它们供电的 regulator 走） */
+&pinctrl {
+	pcie {
+		pcie30_reset_pin: pcie30-reset-pin {
+			rockchip,pins = <0 RK_PC6 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
+		pcie20_reset_pin: pcie20-reset-pin {
+			rockchip,pins = <3 RK_PC1 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+};

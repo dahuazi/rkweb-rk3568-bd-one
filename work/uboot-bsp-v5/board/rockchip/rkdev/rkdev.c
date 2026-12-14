@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0+
 /*
- * DC-A588 (RK3588) board support for the U-Boot web flasher.
+ * rkdev - board support for the U-Boot web flasher (rkweb).
  *
- * The board keeps the stock Rockchip boot flow ("boot_android") and adds a
- * short interrupt window that drops into the built-in HTTP flasher.
+ * 一套代码服务多块 Rockchip 板子（rk3588 DC-A588 / rk3568 BenDian One）：
+ * 板子保留厂商的启动流程，另外加一个打断窗口进内置 HTTP 刷机页面。
+ * 和 SoC 强相关的只有 USB3 gadget 的控制器/PHY 地址，其余都走 DT。
  */
 
 #include "rkweb.h"
@@ -41,7 +42,56 @@ DECLARE_GLOBAL_DATA_PTR;
 #define RKDEV_BCB_CMD_LOADER	"bootloader"
 #define RKDEV_BCB_CMD_LOADER_ALT	"loader"
 
-#ifdef CONFIG_USB_DWC3
+/*
+ * USB3 gadget（rockusb / ums）要用的控制器和 PHY 地址是 SoC 私有事实：
+ *
+ *   rk3588: DWC3 @0xfc000000 + USBDP PHY @0xfed80000，CRU 里先软复位 USB3OTG0
+ *   rk3568: DWC3 @0xfcc00000（usb_host0_xhci），没有 USBDP，只有 inno usb2 phy
+ *
+ * rkweb 本身只用 host 模式（扫 U 盘/刷 U 盘），所以这段只有在有人把
+ * CMD_ROCKUSB / USB_GADGET 打开时才编进来。rk3568 这版没实测过 gadget，
+ * 保守用 USB2 速率。
+ */
+#if defined(CONFIG_USB_DWC3) && defined(CONFIG_ROCKCHIP_RK3568)
+static struct dwc3_device dwc3_device_data = {
+	.maximum_speed = USB_SPEED_HIGH,
+	.base = 0xfcc00000,
+	.dr_mode = USB_DR_MODE_PERIPHERAL,
+	.hsphy_mode = USBPHY_INTERFACE_MODE_UTMIW,
+	.index = 0,
+	.dis_u2_susphy_quirk = 1,
+	.dis_u1u2_quirk = 1,
+};
+
+#if defined(CONFIG_CMD_ROCKUSB)
+int rkusb_dev_bind_to_udc_data(struct udevice *dev)
+{
+	if (IS_ERR_OR_NULL(dev))
+		return -EINVAL;
+
+	dwc3_device_data.dev = dev;
+
+	return 0;
+}
+
+/* rk3568 的 USB3 pipe 和 sata0 共用 combphy0，没法保证同时可用 */
+bool rkusb_usb3_capable(void)
+{
+	return false;
+}
+#endif
+
+int board_usb_init(int index, enum usb_init_type init)
+{
+	return dwc3_uboot_init(&dwc3_device_data);
+}
+
+int board_usb_cleanup(int index, enum usb_init_type init)
+{
+	dwc3_uboot_exit(index);
+	return 0;
+}
+#elif defined(CONFIG_USB_DWC3)
 #define CRU_BASE		0xfd7c0000
 #define CRU_SOFTRST_CON42	0x0aa8
 #define U3PHY_BASE		0xfed80000
@@ -207,6 +257,23 @@ int rkdev_loader_grab(void)
 #define RKDEV_KEY_WEB		1
 #define RKDEV_KEY_RECOVERY	2
 
+/*
+ * 板上那一颗 loader/res 键在 dt 里挂的按键码，两块板不一样：
+ *
+ *   DC-A588（RK3588）  dts 里把 volume-up 写成了 KEY_POWER(116)，故意避开
+ *                      arch/arm/mach-rockchip/download.c 的 download_key_pressed()，
+ *                      那颗键归 rkweb 独占，行为由 rkweb_key_mode 决定。
+ *
+ *   bd-one（RK3568）   板上只有一颗 RES 键，用途就是"上电按住进 Loader"，
+ *                      所以码走主线的 KEY_VOLUMEUP(115)，这样 download.c 和
+ *                      这里的判断认的是同一颗键，两条路都能进 rockusb。
+ */
+#if defined(CONFIG_ROCKCHIP_RK3568)
+#define RKDEV_LOADER_KEY	KEY_VOLUMEUP
+#else
+#define RKDEV_LOADER_KEY	KEY_POWER
+#endif
+
 /* 设置项：电源键长按进网页刷机，默认打开，rkweb_pwrkey=0 关掉 */
 static bool rkdev_pwrkey_on(void)
 {
@@ -219,10 +286,10 @@ static bool rkdev_pwrkey_on(void)
 /*
  * 电源键的引脚状态：1 按下 / 0 松开 / -1 这块板没有 gpio-keys 的 power 节点。
  *
- * 不能用 button_is_on(KEY_POWER) 顶替：板上 loader 键（adc-keys）的按键码
- * 也是 116，分不出按的是哪一颗，而两颗键的行为不一样 —— loader 键按一下
- * 就走（web / rockusb / maskrom 由 rkweb_key_mode 定），电源键要按满
- * RKDEV_PWRKEY_HOLD_MS 才算数。dt 里电源键是 ACTIVE_LOW，极性由
+ * 不能用 button_is_on() 顶替：板上 loader 键（adc-keys）和电源键按键码
+ * 可能撞在一起，分不出按的是哪一颗，而两颗键的行为不一样 —— loader 键
+ * 按一下就走（web / rockusb / maskrom 由 rkweb_key_mode 定），电源键要
+ * 按满 RKDEV_PWRKEY_HOLD_MS 才算数。dt 里电源键是 ACTIVE_LOW，极性由
  * gpio_request_by_name() 按节点里 gpio flag 解出来。
  */
 static int rkdev_pwrkey_state(void)
@@ -386,11 +453,11 @@ static int rkdev_poll_key(void)
 				holding = false;
 			}
 			/*
-			 * 板上的 volume-up 在 dts 里被改成 KEY_POWER(116)，
-			 * 避开 rockusb_download() 对 KEY_VOLUMEUP 的抢占。
-			 * 行为完全由 rkweb_key_mode 决定，长按没有额外含义。
+			 * 板上那颗 loader 键：按键码见 RKDEV_LOADER_KEY。
+			 * 行为完全由 rkweb_key_mode 决定（web / loader / rom / menu），
+			 * 短按就走，长按没有额外含义。
 			 */
-			if (button_is_on(KEY_POWER))
+			if (button_is_on(RKDEV_LOADER_KEY))
 				return rkdev_loader_key();
 		}
 #endif
@@ -608,7 +675,7 @@ static void rkdev_boot_flow(void)
 #ifdef CONFIG_BUTTON
 /*
  * 等一次按键事件：0 = 短按（按下后松开），1 = 长按到确认阈值。
- * 用的是板上 loader 键，adc-keys 里按键码被改成 KEY_POWER 的那颗。
+ * 用的是板上 loader 键，按键码见 RKDEV_LOADER_KEY。
  */
 static int rkdev_menu_wait_key(void)
 {
@@ -629,13 +696,13 @@ static int rkdev_menu_wait_key(void)
 			return (k == '\r' || k == '\n') ? 1 : 0;
 		}
 #endif
-		if (button_is_on(KEY_POWER)) {
+		if (button_is_on(RKDEV_LOADER_KEY)) {
 			if (!down) {
 				down = 1;
 				start = get_timer(0);
 			} else if (get_timer(0) - start >= RKDEV_MENU_CONFIRM_MS) {
 				/* 松手再返回，免得一键连发 */
-				while (button_is_on(KEY_POWER))
+				while (button_is_on(RKDEV_LOADER_KEY))
 					udelay(20000);
 				return 1;
 			}
@@ -675,7 +742,7 @@ static int rkdev_boot_menu(void)
 	rkweb_fb_init();
 
 	/* 进来时 loader 键还按着，先等它松开，否则第一轮就被当成确认 */
-	while (button_is_on(KEY_POWER))
+	while (button_is_on(RKDEV_LOADER_KEY))
 		udelay(20000);
 
 	for (;;) {
@@ -952,6 +1019,7 @@ static void rkweb_usb_vbus_on(const char *path)
 }
 
 static const char *const rkweb_vbus_paths[] = {
+	"/vcc5v0-usb",		/* BenDian One (RK3568): USB A 口 5V */
 	"/vcc5v0-usb30",	/* DC-A588: USB3 OTG 口 */
 	"/vcc5v0-usb30-host",	/* DC-A588: USB3 host 口 */
 	"/vcc5v0-host",		/* Toybrick X10: 所有 USB host 口 */
@@ -964,6 +1032,28 @@ void rkweb_usb_vbus_refresh(void)
 
 	for (i = 0; i < ARRAY_SIZE(rkweb_vbus_paths); i++)
 		rkweb_usb_vbus_on(rkweb_vbus_paths[i]);
+}
+
+/*
+ * 存储相关的电源开关，和上面 USB 那套是一个套路：DT 里有节点就拉一遍
+ * （regulator + 裸 GPIO 各来一次），没有就静默跳过。
+ *
+ * BenDian One 的 M.2/SATA 盘是 GPIO0_C0 控制的 3.3V，regulator-fixed 挂着
+ * always-on，但 U-Boot 的 regulator autoset 只在有 consumer 时才动它，
+ * 而 NVMe/SATA 盘在 U-Boot 里根本没驱动，不会来要电。不显式拉一遍，
+ * 扫盘时就是"盘没插"。
+ */
+static const char *const rkweb_pwr_paths[] = {
+	"/vcc3v3-pi6c-03",	/* BenDian One: M.2 / SATA 3.3V */
+	"/vcc3v3-pcie",
+};
+
+static void rkweb_pwr_rails_on(void)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(rkweb_pwr_paths); i++)
+		rkweb_usb_vbus_on(rkweb_pwr_paths[i]);
 }
 
 /*
@@ -993,6 +1083,16 @@ static void rkweb_preboot_tune(void)
 
 int rk_board_late_init(void)
 {
+#if defined(CONFIG_ROCKCHIP_RK3568)
+	/*
+	 * bd-one 板上只有一颗 RES 键，它的语义就是"上电按住进 Loader"，
+	 * 所以默认键行为是 loader（rockusb），不是 DC-A588 的 web。
+	 * 只在 env 里还没有这个变量时写默认值，用户/网页改过的不覆盖。
+	 */
+	if (!env_get("rkweb_key_mode"))
+		env_set("rkweb_key_mode", "loader");
+#endif
+	rkweb_pwr_rails_on();
 	rkweb_usb_vbus_refresh();
 	rkweb_preboot_tune();
 	return 0;
